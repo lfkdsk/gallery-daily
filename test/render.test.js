@@ -5,7 +5,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
 
+const { loadGallery, pickDaily, countsByDay } = require('../lib/gallery');
 const { renderDaily, renderHeatmap, truncate, approxWidth } = require('../lib/render');
 
 const IMAGE = { width: 1000, height: 667, mime: 'image/webp', dataUri: 'data:image/webp;base64,AAAA' };
@@ -95,6 +98,51 @@ test('文本一律转义，元数据里的尖括号不会破坏 SVG', () => {
   assertWellFormed(svg);
   assert.doesNotMatch(svg, /<script>/);
   assert.match(svg, /a&lt;b&gt;&amp;/);
+});
+
+test('空 feed 选不出今日一图，热力图每天都是零张', () => {
+  const db = fs.readFileSync(path.join(__dirname, 'gallery.db'));
+  const { photos } = loadGallery(db, { items: [] });
+  assert.strictEqual(pickDaily(photos, '2026-12-31'), null);
+  const svg = renderHeatmap({
+    year: 2026,
+    counts: countsByDay(photos, 2026),
+    today: new Date('2026-12-31'),
+    footer: { title: '2026 · 0 张', line: '0 天有拍' },
+  });
+  assertWellFormed(svg);
+  const emptyDays = svg.match(/fill="var\(--l0\)"[^>]*><title>2026-\d\d-\d\d · 0<\/title>/g);
+  assert.strictEqual(emptyDays?.length, 365);
+});
+
+test('超长照片名在标题和无障碍标签里保留完整，机型只在 EXIF 栏截断', () => {
+  const name = '山间日落'.repeat(1000);
+  const model = '相机'.repeat(300);
+  const svg = renderDaily({ photo: { ...PHOTO, name, model }, image: PORTRAIT });
+  assertWellFormed(svg);
+  const prefix = `${name} · Tahoe · ${model} · `;
+  assert.ok(svg.includes(`<title>${prefix}`));
+  assert.ok(svg.includes(`aria-label="${prefix}`));
+  assert.match(svg, /<text [^>]*>[相机]+…<\/text>/);
+  assert.match(svg, />ISO 50 F6\.8 35mm 1\/180s<\/text>/);
+});
+
+test('两张图的标题和无障碍标签都转义引号、尖括号和 &', () => {
+  const title = '"雪" & <海> &amp;';
+  const escaped = '&quot;雪&quot; &amp; &lt;海&gt; &amp;amp;';
+  const daily = renderDaily({ photo: { ...PHOTO, name: title }, image: IMAGE });
+  const heatmap = renderHeatmap({
+    year: 2026,
+    counts: new Map(),
+    today: PHOTO.date,
+    footer: { title, line: title },
+  });
+  for (const svg of [daily, heatmap]) {
+    assertWellFormed(svg);
+    assert.ok(svg.includes(`aria-label="${escaped}`));
+    assert.ok(svg.includes(`<title>${escaped}`));
+  }
+  assert.ok(heatmap.includes(`aria-label="${escaped} — ${escaped}"`));
 });
 
 test('热力图一年一格不多不少，闰年多一天', () => {
